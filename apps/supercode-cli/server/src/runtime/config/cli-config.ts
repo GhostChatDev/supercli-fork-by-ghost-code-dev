@@ -137,9 +137,9 @@ export async function saveProviderApiKey(provider: ModelProvider, apiKey: string
 export async function getCliConfig(): Promise<CliConfig | null> {
   try {
     const data = await fs.readFile(CONFIG_FILE, "utf-8")
-    const config = JSON.parse(data) as CliConfig
-    if (config.version === version) return config
-    return null
+    // Settings written by an older CLI version still count. Treating them as
+    // missing made the next save replace the saved MCP servers and credentials.
+    return { ...DEFAULTS, ...(JSON.parse(data) as Partial<CliConfig>) }
   } catch {
     return null
   }
@@ -154,7 +154,10 @@ export async function saveCliConfig(updates: Partial<CliConfig>): Promise<CliCon
       existing = JSON.parse(data)
     } catch {}
     const config = { ...DEFAULTS, ...existing, ...updates, version }
-    await fs.writeFile(CONFIG_FILE, JSON.stringify(config, null, 2), "utf-8")
+    // The file can hold access tokens, so only this user may read it. chmod
+    // covers files that already exist; `mode` covers newly created ones.
+    await fs.chmod(CONFIG_FILE, 0o600).catch(() => {})
+    await fs.writeFile(CONFIG_FILE, JSON.stringify(config, null, 2), { encoding: "utf-8", mode: 0o600 })
     return config as CliConfig
   } catch {
     return { ...DEFAULTS, ...updates, version }

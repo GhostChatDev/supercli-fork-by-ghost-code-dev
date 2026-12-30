@@ -2,6 +2,7 @@ import { version } from "../../../package.json"
 import { getStoredToken } from "src/lib/token"
 import { getCurrentUser } from "src/lib/api-client"
 import { getMcpManager } from "src/mcp/mcp-manager"
+import { connectSavedGhostChat } from "src/mcp/ghost-chat"
 import { composioSessionManager } from "src/mcp/composio"
 import { mergeConnectorManager } from "src/connectors"
 import { createThinking, errorBox } from "src/cli/utils/tui"
@@ -99,6 +100,15 @@ export async function bootstrapSession(resumeId: string | null = null): Promise<
         // Merge AH auto-connect failed — tools degrade gracefully
       }
     }
+  }
+
+  // Auto-connect the server saved by `supercode mcp-connect`. It uses
+  // reconnectServer because start() does nothing once another server is up.
+  const ghostChat = await connectSavedGhostChat(stored?.mcpServers, (name, server) =>
+    getMcpManager().reconnectServer(name, server),
+  )
+  if (ghostChat === "failed") {
+    console.log("Ghost Chat MCP did not connect. Use /mcp to retry.")
   }
 
   if (stored) {
