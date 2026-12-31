@@ -4,6 +4,7 @@ import boxen from "boxen"
 import { theme } from "src/cli/utils/tui.ts"
 import type { RulesetArray } from "src/permission"
 import { agentService } from "src/agents/service.ts"
+import { isReadOnlyCommand, isSingleCommand } from "./shell-safety.ts"
 
 // ---- Types ----
 //
@@ -57,6 +58,15 @@ function wildcardMatch(input: string, pattern: string): boolean {
   return new RegExp("^" + escaped + "$", "s").test(input)
 }
 
+// A shell command needs more care than a text match: "git *" must not cover "git log; rm a".
+// Deny and ask rules match as written. An allow rule covers a single command only, unless it is "*".
+function matchesResource(action: string, resource: string, pattern: string, effect: Effect): boolean {
+  if (pattern === READ_ONLY_COMMANDS) return isReadOnlyCommand(resource)
+  if (!wildcardMatch(resource, pattern)) return false
+  if (action !== "run_command" || effect !== "allow" || pattern === "*") return true
+  return isSingleCommand(resource)
+}
+
 // ---- Evaluate: find last matching rule (opencode pattern) ----
 
 function findLastMatch(
@@ -68,7 +78,7 @@ function findLastMatch(
   for (const rule of ruleset) {
     if (
       wildcardMatch(action, rule.permission) &&
-      wildcardMatch(resource, rule.pattern)
+      matchesResource(action, resource, rule.pattern, rule.action)
     ) {
       match = { effect: rule.action, reason: rule.reason }
     }
@@ -121,221 +131,8 @@ const DANGEROUS_PATTERNS: RegExp[] = [
 // (task, delegate, switch_to_agent_mode) are allow because they gate
 // their own actions.
 
-const READONLY_COMMAND_PATTERNS: string[] = [
-  // Git read-only commands
-  "git status*",
-  "git log*",
-  "git diff*",
-  "git show*",
-  "git branch*",
-  "git stash*",
-  "git remote*",
-  "git tag*",
-  "git config*",
-  "git ls-*",
-  "git shortlog*",
-  "git describe*",
-  "git grep*",
-  "git blame*",
-  "git whatchanged*",
-  "git rev-*",
-  "git name-rev*",
-  "git cherry*",
-  "git bisect visualize*",
-  "git reflog*",
-  "git worktree list*",
-  "git submodule status*",
-  "git clean -n*",
-  "git check-ignore*",
-  "git hash-object*",
-  "git cat-file*",
-  "git count-objects*",
-  "git var*",
-  "git version",
-  "git verify-*",
-  "git help*",
-
-  // Shell read-only commands
-  "ls*",
-  "cat *",
-  "pwd",
-  "which *",
-  "head *",
-  "tail *",
-  "wc *",
-  "echo *",
-  "find *",
-  "grep *",
-  "rg *",
-  "ack *",
-  "ag *",
-  "type *",
-  "file *",
-  "stat *",
-  "du *",
-  "df *",
-  "env",
-  "export",
-  "printenv*",
-  "date",
-  "cal",
-  "uptime",
-  "uname*",
-  "whoami",
-  "id",
-  "hostname",
-  "arch",
-  "sysctl*",
-  "tree*",
-  "dirname *",
-  "basename *",
-  "realpath*",
-  "readlink*",
-  "sort *",
-  "uniq *",
-  "cut *",
-  "tr *",
-  "od *",
-  "hexdump*",
-  "xxd *",
-  "nl *",
-  "pr *",
-  "fold *",
-  "expand *",
-  "unexpand *",
-  "yes *",
-  "seq *",
-  "tsort *",
-  "comm *",
-  "diff *",
-  "sdiff *",
-  "cmp *",
-  "patch --dry-run*",
-  "patch -C*",
-  "patch --check*",
-  "mkfifo *",
-  "pipenv --venv",
-  "poetry env info*",
-  "cargo metadata*",
-  "cargo tree*",
-  "bun pm *",
-  "npm ls*",
-  "npm pack --dry-run*",
-  "yarn info*",
-  "pnpm ls*",
-  "pip list*",
-  "pip show*",
-  "pip freeze*",
-  "pipdeptree*",
-  "gem list*",
-  "gem contents*",
-  "gem specification*",
-  "bundle list*",
-  "bundle show*",
-  "bundle viz*",
-  "mix deps*",
-  "mix hex*",
-  "go list*",
-  "go doc*",
-  "go vet*",
-  "go version",
-  "cargo check*",
-  "cargo doc*",
-  "cargo clippy*",
-  "cargo fmt --check*",
-  "rustup show*",
-  "rustup toolchain list*",
-  "rustc --version*",
-  "node -e *",
-  "node --version",
-  "node --eval *",
-  "node --print *",
-  "npm --version",
-  "npx --version",
-  "tsc --noEmit*",
-  "tsc --version",
-  "eslint --print-config*",
-  "prettier --check*",
-  "stylelint --version",
-
-  // GitHub CLI read-only
-  "gh pr view*",
-  "gh issue view*",
-  "gh repo list*",
-  "gh search*",
-  "gh api *",
-  "gh release list*",
-  "gh run list*",
-  "gh status*",
-
-  // Docker read-only
-  "docker ps*",
-  "docker images*",
-  "docker inspect*",
-  "docker logs*",
-  "docker info*",
-  "docker version",
-  "docker network ls*",
-  "docker volume ls*",
-  "docker stats*",
-
-  // Podman read-only (mirrors docker)
-  "podman ps*",
-  "podman images*",
-  "podman inspect*",
-  "podman logs*",
-  "podman info*",
-  "podman version",
-
-  // Kubernetes read-only
-  "kubectl get*",
-  "kubectl describe*",
-  "kubectl logs*",
-  "kubectl top*",
-  "kubectl api-resources*",
-  "kubectl api-versions",
-  "kubectl explain*",
-  "kubectl version",
-
-  // Process diagnostics
-  "ps *",
-  "lsof*",
-  "netstat*",
-  "ss *",
-  "top -l*",
-  "vm_stat*",
-  "iostat*",
-  "sar*",
-
-  // Package/system introspection
-  "man *",
-  "apropos *",
-  "whatis *",
-  "brew list*",
-  "brew search*",
-  "brew info*",
-  "brew deps*",
-  "brew outdated",
-  "apt list*",
-  "apt-cache *",
-  "dnf list*",
-  "dnf info*",
-  "dpkg -l*",
-  "dpkg --list*",
-  "nix-env -q*",
-  "nix search*",
-  "nix show*",
-  "sw_vers",
-  "system_profiler*",
-
-  // Network diagnostics (read-only)
-  "dig*",
-  "nslookup*",
-  "host *",
-  "ping -c *",
-  "traceroute*",
-  "whois*",
-]
+// Stands in a rule's pattern for "any command that only reads" (shell-safety.ts).
+const READ_ONLY_COMMANDS = "<read-only commands>"
 
 const DEFAULT_RULES: RulesetArray = [
   // Read-only tools: always allowed
@@ -358,13 +155,9 @@ const DEFAULT_RULES: RulesetArray = [
   { permission: "run_command", pattern: "*", action: "ask" },
   { permission: "code_exec", pattern: "*", action: "ask" },
 
-  // Read-only git and shell commands: auto-allowed (override the catch-all
-  // above via findLastMatch — later rules win).
-  ...READONLY_COMMAND_PATTERNS.map((p) => ({
-    permission: "run_command" as const,
-    pattern: p,
-    action: "allow" as const,
-  })),
+  // Commands that only read: auto-allowed (overrides the catch-all above via
+  // findLastMatch — later rules win).
+  { permission: "run_command", pattern: READ_ONLY_COMMANDS, action: "allow" },
 ]
 
 // ---- In-memory saved rules (persisted for the session) ----
