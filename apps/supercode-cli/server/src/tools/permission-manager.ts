@@ -2,7 +2,8 @@ import chalk from "chalk"
 import * as readline from "readline"
 import boxen from "boxen"
 import { theme } from "src/cli/utils/tui.ts"
-import type { RulesetArray } from "src/permission"
+import type { Ruleset, RulesetArray } from "src/permission"
+import { roughCommands, splitCommand, writesOrRuns } from "./command-safety.ts"
 import { agentService } from "src/agents/service.ts"
 
 // ---- Types ----
@@ -59,34 +60,22 @@ function wildcardMatch(input: string, pattern: string): boolean {
 
 // ---- Evaluate: find last matching rule (opencode pattern) ----
 
-function findLastMatch(
-  action: string,
-  resource: string,
-  ruleset: RulesetArray,
-): { effect: Effect; reason?: string } | undefined {
-  let match: { effect: Effect; reason?: string } | undefined
-  for (const rule of ruleset) {
-    if (
-      wildcardMatch(action, rule.permission) &&
-      wildcardMatch(resource, rule.pattern)
-    ) {
-      match = { effect: rule.action, reason: rule.reason }
-    }
-  }
-  return match
-}
-
+/** The last rule that matches, or "ask" when none does. */
 function evaluate(
   action: string,
   resource: string,
   ...rulesets: RulesetArray[]
-): { effect: Effect; reason?: string } {
-  const merged = rulesets.flat()
-  return (
-    findLastMatch(action, resource, merged) ?? {
-      effect: "ask",
+): Ruleset {
+  let match: Ruleset = { permission: action, pattern: "*", action: "ask" }
+  for (const rule of rulesets.flat()) {
+    if (
+      wildcardMatch(action, rule.permission) &&
+      wildcardMatch(resource, rule.pattern)
+    ) {
+      match = rule
     }
-  )
+  }
+  return match
 }
 
 // ---- Dangerous patterns ----
@@ -121,221 +110,78 @@ const DANGEROUS_PATTERNS: RegExp[] = [
 // (task, delegate, switch_to_agent_mode) are allow because they gate
 // their own actions.
 
-const READONLY_COMMAND_PATTERNS: string[] = [
-  // Git read-only commands
-  "git status*",
-  "git log*",
-  "git diff*",
-  "git show*",
-  "git branch*",
-  "git stash*",
-  "git remote*",
-  "git tag*",
-  "git config*",
-  "git ls-*",
-  "git shortlog*",
-  "git describe*",
-  "git grep*",
-  "git blame*",
-  "git whatchanged*",
-  "git rev-*",
-  "git name-rev*",
-  "git cherry*",
-  "git bisect visualize*",
-  "git reflog*",
-  "git worktree list*",
-  "git submodule status*",
-  "git clean -n*",
-  "git check-ignore*",
-  "git hash-object*",
-  "git cat-file*",
-  "git count-objects*",
-  "git var*",
-  "git version",
-  "git verify-*",
-  "git help*",
+// Commands that only read, written as their first words. Anything that can write a
+// file, change a repository or a service, or run code from the project is left out:
+// it asks. Options that would do so are checked in command-safety.ts.
+const READONLY_COMMANDS: string[] = [
+  // Git
+  "git status", "git log", "git diff", "git show", "git shortlog", "git describe",
+  "git grep", "git blame", "git whatchanged", "git ls-files", "git ls-tree",
+  "git ls-remote", "git rev-parse", "git rev-list", "git name-rev", "git cherry",
+  "git bisect visualize", "git worktree list", "git submodule status",
+  "git check-ignore", "git hash-object", "git cat-file", "git count-objects",
+  "git var", "git version", "git verify-commit", "git verify-tag", "git verify-pack",
+  "git help", "git clean -n", "git clean -nd", "git clean -ndx",
+  "git branch -a", "git branch -r", "git branch -v", "git branch -vv",
+  "git branch --list", "git branch --show-current",
+  "git tag -l", "git tag --list",
+  "git stash list", "git stash show",
+  "git reflog show",
+  "git remote -v", "git remote show", "git remote get-url",
+  "git config --get", "git config --get-all", "git config --get-regexp",
+  "git config --list", "git config -l",
 
-  // Shell read-only commands
-  "ls*",
-  "cat *",
-  "pwd",
-  "which *",
-  "head *",
-  "tail *",
-  "wc *",
-  "echo *",
-  "find *",
-  "grep *",
-  "rg *",
-  "ack *",
-  "ag *",
-  "type *",
-  "file *",
-  "stat *",
-  "du *",
-  "df *",
-  "env",
-  "export",
-  "printenv*",
-  "date",
-  "cal",
-  "uptime",
-  "uname*",
-  "whoami",
-  "id",
-  "hostname",
-  "arch",
-  "sysctl*",
-  "tree*",
-  "dirname *",
-  "basename *",
-  "realpath*",
-  "readlink*",
-  "sort *",
-  "uniq *",
-  "cut *",
-  "tr *",
-  "od *",
-  "hexdump*",
-  "xxd *",
-  "nl *",
-  "pr *",
-  "fold *",
-  "expand *",
-  "unexpand *",
-  "yes *",
-  "seq *",
-  "tsort *",
-  "comm *",
-  "diff *",
-  "sdiff *",
-  "cmp *",
-  "patch --dry-run*",
-  "patch -C*",
-  "patch --check*",
-  "mkfifo *",
-  "pipenv --venv",
-  "poetry env info*",
-  "cargo metadata*",
-  "cargo tree*",
-  "bun pm *",
-  "npm ls*",
-  "npm pack --dry-run*",
-  "yarn info*",
-  "pnpm ls*",
-  "pip list*",
-  "pip show*",
-  "pip freeze*",
-  "pipdeptree*",
-  "gem list*",
-  "gem contents*",
-  "gem specification*",
-  "bundle list*",
-  "bundle show*",
-  "bundle viz*",
-  "mix deps*",
-  "mix hex*",
-  "go list*",
-  "go doc*",
-  "go vet*",
-  "go version",
-  "cargo check*",
-  "cargo doc*",
-  "cargo clippy*",
-  "cargo fmt --check*",
-  "rustup show*",
-  "rustup toolchain list*",
-  "rustc --version*",
-  "node -e *",
-  "node --version",
-  "node --eval *",
-  "node --print *",
-  "npm --version",
-  "npx --version",
-  "tsc --noEmit*",
-  "tsc --version",
-  "eslint --print-config*",
-  "prettier --check*",
-  "stylelint --version",
+  // Shell
+  "ls", "cat", "pwd", "which", "head", "tail", "wc", "echo", "find", "grep", "rg",
+  "ack", "ag", "type", "file", "stat", "du", "df", "printenv", "uname", "sysctl",
+  "tree", "dirname", "basename", "realpath", "readlink", "sort", "uniq", "cut", "tr",
+  "od", "hexdump", "xxd", "nl", "pr", "fold", "expand", "unexpand", "yes", "seq",
+  "tsort", "comm", "diff", "sdiff", "cmp",
+  "patch --dry-run", "patch -C", "patch --check",
 
-  // GitHub CLI read-only
-  "gh pr view*",
-  "gh issue view*",
-  "gh repo list*",
-  "gh search*",
-  "gh api *",
-  "gh release list*",
-  "gh run list*",
-  "gh status*",
+  // Package and tool information
+  "pipenv --venv", "poetry env info", "bun pm ls", "npm ls", "pnpm ls",
+  "pip list", "pip show", "pip freeze", "pipdeptree",
+  "gem list", "gem contents", "gem specification",
+  "go list", "go doc", "go version",
 
-  // Docker read-only
-  "docker ps*",
-  "docker images*",
-  "docker inspect*",
-  "docker logs*",
-  "docker info*",
-  "docker version",
-  "docker network ls*",
-  "docker volume ls*",
-  "docker stats*",
+  // GitHub CLI
+  "gh pr view", "gh issue view", "gh repo list", "gh search", "gh release list",
+  "gh run list", "gh status",
 
-  // Podman read-only (mirrors docker)
-  "podman ps*",
-  "podman images*",
-  "podman inspect*",
-  "podman logs*",
-  "podman info*",
+  // Containers
+  "docker ps", "docker images", "docker inspect", "docker logs", "docker info",
+  "docker version", "docker network ls", "docker volume ls", "docker stats",
+  "podman ps", "podman images", "podman inspect", "podman logs", "podman info",
   "podman version",
+  "kubectl get", "kubectl describe", "kubectl logs", "kubectl top",
+  "kubectl api-resources", "kubectl api-versions", "kubectl explain", "kubectl version",
 
-  // Kubernetes read-only
-  "kubectl get*",
-  "kubectl describe*",
-  "kubectl logs*",
-  "kubectl top*",
-  "kubectl api-resources*",
-  "kubectl api-versions",
-  "kubectl explain*",
-  "kubectl version",
+  // Processes and packages
+  "ps", "lsof", "netstat", "ss", "top -l", "vm_stat", "iostat", "sar",
+  "man", "apropos", "whatis", "brew list", "brew search", "brew info", "brew deps",
+  "apt list", "apt-cache", "dnf list", "dnf info", "dpkg -l", "dpkg --list",
+  "nix-env -q", "system_profiler",
 
-  // Process diagnostics
-  "ps *",
-  "lsof*",
-  "netstat*",
-  "ss *",
-  "top -l*",
-  "vm_stat*",
-  "iostat*",
-  "sar*",
-
-  // Package/system introspection
-  "man *",
-  "apropos *",
-  "whatis *",
-  "brew list*",
-  "brew search*",
-  "brew info*",
-  "brew deps*",
-  "brew outdated",
-  "apt list*",
-  "apt-cache *",
-  "dnf list*",
-  "dnf info*",
-  "dpkg -l*",
-  "dpkg --list*",
-  "nix-env -q*",
-  "nix search*",
-  "nix show*",
-  "sw_vers",
-  "system_profiler*",
-
-  // Network diagnostics (read-only)
-  "dig*",
-  "nslookup*",
-  "host *",
-  "ping -c *",
-  "traceroute*",
-  "whois*",
+  // Network lookups
+  "dig", "nslookup", "host", "ping -c", "traceroute", "whois",
 ]
+
+// Allowed only exactly as written: with more words they could change something.
+const READONLY_EXACT: string[] = [
+  "git branch", "git tag", "git remote", "git reflog",
+  "env", "export", "date", "cal", "uptime", "whoami", "id", "hostname", "arch",
+  "brew outdated", "sw_vers",
+  "node --version", "npm --version", "npx --version", "tsc --version", "tsc --noEmit",
+  "stylelint --version",
+]
+
+const READONLY_RULES: RulesetArray = [
+  ...READONLY_COMMANDS.flatMap((words) => [words, `${words} *`]),
+  ...READONLY_EXACT,
+].map((pattern) => ({ permission: "run_command", pattern, action: "allow" as const }))
+
+const readOnlyRules = new Set<Ruleset>(READONLY_RULES)
 
 const DEFAULT_RULES: RulesetArray = [
   // Read-only tools: always allowed
@@ -352,24 +198,62 @@ const DEFAULT_RULES: RulesetArray = [
   { permission: "switch_to_agent_mode", pattern: "*", action: "allow" },
 
   // Write/execute tools: ask by default (catch-alls come FIRST so specific
-  // read-only patterns below override them via findLastMatch — later wins).
+  // read-only patterns below override them: the last matching rule wins).
   { permission: "write_file", pattern: "*", action: "ask" },
   { permission: "edit_file", pattern: "*", action: "ask" },
   { permission: "run_command", pattern: "*", action: "ask" },
   { permission: "code_exec", pattern: "*", action: "ask" },
 
   // Read-only git and shell commands: auto-allowed (override the catch-all
-  // above via findLastMatch — later rules win).
-  ...READONLY_COMMAND_PATTERNS.map((p) => ({
-    permission: "run_command" as const,
-    pattern: p,
-    action: "allow" as const,
-  })),
+  // above — later rules win).
+  ...READONLY_RULES,
 ]
 
 // ---- In-memory saved rules (persisted for the session) ----
 
 let sessionSavedRules: RulesetArray = []
+
+// ---- Judging a command line ----
+
+/**
+ * The rule that decides a shell line. Every command on it is judged, and the
+ * strictest answer wins. A rule that allows everything ("*") is the only one that
+ * can allow a line that cannot be split.
+ */
+function judgeCommand(line: string, rules: RulesetArray): Ruleset {
+  const ask: Ruleset = { permission: "run_command", pattern: "*", action: "ask" }
+  const judge = (command: string, words?: string[]): Ruleset => {
+    const rule = evaluate("run_command", command, rules)
+    if (rule.action !== "allow" || rule.pattern === "*") return rule
+    // An "always" answer never covers a destructive command: the prompt does not offer it.
+    if (sessionSavedRules.includes(rule) && DANGEROUS_PATTERNS.some((p) => p.test(command))) return ask
+    if (words && readOnlyRules.has(rule) && writesOrRuns(words)) return ask
+    return rule
+  }
+
+  const whole = evaluate("run_command", line, rules)
+  if (whole.action === "deny") return whole
+
+  const commands = splitCommand(line)
+  if (!commands) {
+    const refusal = roughCommands(line)
+      .map((part) => evaluate("run_command", part, rules))
+      .find((rule) => rule.action !== "allow" && rule.pattern !== "*")
+    if (refusal) return refusal
+    return whole.action === "allow" && whole.pattern !== "*" ? ask : whole
+  }
+
+  const decisions = commands.map((words) => judge(words.join(" "), words))
+  return (
+    decisions.find((rule) => rule.action === "deny") ??
+    decisions.find((rule) => rule.action === "ask") ??
+    decisions[0]!
+  )
+}
+
+function decide(toolName: string, resource: string, rules: RulesetArray): Ruleset {
+  return toolName === "run_command" ? judgeCommand(resource, rules) : evaluate(toolName, resource, rules)
+}
 
 // ---- Current-agent and parent-agent thread-local ----
 //
@@ -487,11 +371,11 @@ export class PermissionManager {
       ...(agentRuleset ?? []),
       ...sessionSavedRules,
     ]
-    const rule = evaluate(toolName, resource, allRules)
+    const rule = decide(toolName, resource, allRules)
 
     // 5. Short-circuit
-    if (rule.effect === "allow") return true
-    if (rule.effect === "deny") return false
+    if (rule.action === "allow") return true
+    if (rule.action === "deny") return false
 
     // 6. Ask the user (only top-level agent prompts; subagent failures
     //    just deny silently to avoid spamming the user mid-task)
@@ -680,8 +564,8 @@ export class PermissionManager {
       const allRules: RulesetArray = [...DEFAULT_RULES, ...sessionSavedRules]
       for (const [id, pending] of this.pendingRequests) {
         if (pending.action !== action) continue
-        const rule = evaluate(pending.action, pending.resource, allRules)
-        if (rule.effect === "allow") {
+        const rule = decide(pending.action, pending.resource, allRules)
+        if (rule.action === "allow") {
           pending.resolve(true)
           this.pendingRequests.delete(id)
         }
