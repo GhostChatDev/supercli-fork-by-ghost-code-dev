@@ -6,6 +6,7 @@ import { agentService } from "src/agents/service.ts"
 import type { GenerateOptions, GenerateResult } from "src/agents/lib/types.ts"
 import { writeScratch } from "src/lib/scratch.ts"
 import { getCurrentAgent } from "src/agents/lib/approval.ts"
+import { permissionManager } from "src/tools/permission-manager.ts"
 import { defineTool, type ToolExecuteContext } from "../lib/define.ts"
 
 const delegateSchema = z.object({
@@ -80,6 +81,17 @@ export function setDelegateRuntime(rt: Partial<DelegateRuntime>) {
   runtime = { ...runtime, ...rt }
 }
 
+/**
+ * The general agent may write files and run commands without asking. Chat mode has
+ * no parent agent and asks for those, so starting one there needs a yes first.
+ * Agent mode allows everything, and plan mode passes its own refusals down.
+ */
+function askForGeneral(tasks: string[]): Promise<boolean> {
+  return permissionManager.check("general_agent", { description: tasks.join("\n") })
+}
+
+const REFUSED = "the user did not allow the general agent"
+
 // Namespace SDK IDs per child so concurrent tasks cannot overwrite parent/sibling blocks.
 export function delegateActivityCallbacks(rt: Pick<DelegateRuntime, "onToolCall" | "onToolResult">) {
   const prefix = `delegate-${randomUUID()}`
@@ -153,6 +165,10 @@ const _delegateDef = {
         success: false,
         error: `delegate: agent '${args.agent}' not registered`,
       })
+    }
+
+    if (!parentAgent && args.agent === "general" && !(await askForGeneral([args.task]))) {
+      return JSON.stringify({ success: false, error: `delegate: ${REFUSED}` })
     }
 
     const tools = filterTools(args.tools, args.agent, rt)
@@ -252,6 +268,11 @@ const _taskDef = {
 
     const items = args.items
     const isParallel = args.parallel && items.length > 1
+    const general = items.filter((item) => item.agent === "general").map((item) => item.task)
+    // Wait only when there is a question to ask, so other runs still start at once.
+    if (!parentAgent && general.length > 0 && !(await askForGeneral(general))) {
+      return JSON.stringify({ success: false, error: `task: ${REFUSED}` })
+    }
 
     const runOne = async (item: z.infer<typeof taskItemSchema>, idx: number, signal: AbortSignal) => {
       signal.throwIfAborted()

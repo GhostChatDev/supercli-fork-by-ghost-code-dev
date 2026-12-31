@@ -6,12 +6,12 @@ export const DEFAULT_GHOST_CHAT_TOKEN_ENV = "GHOST_CHAT_MCP_TOKEN"
 export interface GhostChatSetup {
   name: string
   server: McpServerConfig
-  credentials: { accessToken: string; refreshToken?: string }
 }
 
 /**
  * Build the per-user Ghost Chat MCP configuration.
- * Callers must not print the returned credentials or server headers.
+ * The token is held only in the Authorization header. Callers must not print
+ * the server headers; use `redactGhostChatServer` to display them.
  */
 export function createGhostChatSetup(
   rawUrl: string,
@@ -30,7 +30,34 @@ export function createGhostChatSetup(
       url: url.toString(),
       headers: { Authorization: `Bearer ${token}` },
     },
-    credentials: { accessToken: token },
+  }
+}
+
+/**
+ * Connect the server saved by `supercode mcp-connect` when a session starts.
+ * Stops waiting after `timeoutMs` so an unreachable server cannot stall startup.
+ */
+export async function connectSavedGhostChat(
+  servers: Record<string, McpServerConfig> | undefined,
+  connect: (name: string, server: McpServerConfig) => Promise<void>,
+  timeoutMs = 5_000,
+): Promise<"not-configured" | "connected" | "failed"> {
+  const server = servers?.[GHOST_CHAT_SERVER_NAME]
+  if (!server) return "not-configured"
+
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      connect(GHOST_CHAT_SERVER_NAME, server),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("timed out")), timeoutMs)
+      }),
+    ])
+    return "connected"
+  } catch {
+    return "failed"
+  } finally {
+    clearTimeout(timer)
   }
 }
 
