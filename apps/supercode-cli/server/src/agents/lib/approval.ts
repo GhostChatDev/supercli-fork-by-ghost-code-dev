@@ -8,6 +8,7 @@ import {
   getCurrentAgent,
   setParentAgent,
   getParentAgent,
+  runAsAgent,
 } from "src/tools/permission-manager.ts"
 
 export {
@@ -16,6 +17,7 @@ export {
   getCurrentAgent,
   setParentAgent,
   getParentAgent,
+  runAsAgent,
 }
 
 export async function checkToolPermission(
@@ -23,16 +25,7 @@ export async function checkToolPermission(
   args: Record<string, unknown>,
   opts?: { agentName?: string; parentAgent?: string },
 ): Promise<boolean> {
-  const previous = getCurrentAgent()
-  const previousParent = getParentAgent()
-  if (opts?.agentName !== undefined) setCurrentAgent(opts.agentName)
-  if (opts?.parentAgent !== undefined) setParentAgent(opts.parentAgent)
-  try {
-    return await permissionManager.check(toolName, args, {
-      agentName: opts?.agentName,
-    })
-  } finally {
-    setCurrentAgent(previous)
-    setParentAgent(previousParent)
-  }
+  return runAsAgent(opts?.agentName ?? getCurrentAgent(), opts?.parentAgent ?? getParentAgent(), () =>
+    permissionManager.check(toolName, args, { agentName: opts?.agentName }),
+  )
 }

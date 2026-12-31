@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks"
 import chalk from "chalk"
 import * as readline from "readline"
 import boxen from "boxen"
@@ -173,20 +174,26 @@ const DEFAULT_RULES: RulesetArray = [
 
 let sessionSavedRules: RulesetArray = []
 
-// ---- Current-agent and parent-agent thread-local ----
+// ---- Current agent and parent agent ----
 //
-// Wrapped tools set these so permissionManager.check() can scope its
-// ruleset to the calling agent chain (agent + its parent) without
-// having to thread agentName through every call site.
+// The chat mode sets the base value. A running agent gets its own value with
+// runAsAgent, which follows that call only: tools that run at the same time
+// cannot see or overwrite each other's agent.
 let currentAgent: string | undefined = undefined
 let parentAgent: string | undefined = undefined
+const agentScope = new AsyncLocalStorage<{ agent?: string; parent?: string }>()
+
+export function runAsAgent<T>(agent: string | undefined, parent: string | undefined, work: () => T): T {
+  return agentScope.run({ agent, parent }, work)
+}
 
 export function setCurrentAgent(name: string | undefined): void {
   currentAgent = name
 }
 
 export function getCurrentAgent(): string | undefined {
-  return currentAgent
+  const scope = agentScope.getStore()
+  return scope ? scope.agent : currentAgent
 }
 
 export function setParentAgent(name: string | undefined): void {
@@ -194,7 +201,8 @@ export function setParentAgent(name: string | undefined): void {
 }
 
 export function getParentAgent(): string | undefined {
-  return parentAgent
+  const scope = agentScope.getStore()
+  return scope ? scope.parent : parentAgent
 }
 
 // ---- Resource extraction ----
@@ -264,8 +272,8 @@ export class PermissionManager {
     // 3. Resolve agent ruleset (if a subagent is the caller).
     //    If a parent agent is set, merge parent + child rules so the
     //    parent's DENY always overrides the child's ALLOW.
-    const resolvedAgent = opts.agentName ?? currentAgent
-    const resolvedParent = parentAgent
+    const resolvedAgent = opts.agentName ?? getCurrentAgent()
+    const resolvedParent = getParentAgent()
     let agentRuleset: RulesetArray | undefined
 
     if (resolvedAgent && resolvedParent) {
