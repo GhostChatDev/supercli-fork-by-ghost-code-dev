@@ -291,6 +291,8 @@ function getResource(toolName: string, args: Record<string, unknown>): string {
       return String(args.command || "")
     case "code_exec":
       return String(args.code || "").slice(0, 80)
+    case "general_agent":
+      return "general" // so "always" covers later general agents too
     default:
       return String(args.path || args.command || args.pattern || "*")
   }
@@ -505,6 +507,8 @@ export class PermissionManager {
       if (args.description) {
         content += `\n  ${chalk.dim(String(args.description))}`
       }
+    } else if (toolName === "general_agent") {
+      content = `Start a helper agent that changes files and runs\ncommands without asking again, to:\n  ${chalk.cyan(String(args.description || "").slice(0, 300))}`
     } else if (toolName === "code_exec") {
       const preview = resource.length > 80 ? resource.slice(0, 77) + "..." : resource
       content = `Execute code:\n  ${chalk.cyan(preview)}`

@@ -1537,6 +1537,8 @@ function renderPermissionPrompt(req: {
     if (req.args.description) {
       content += `\n  ${chalk.dim(String(req.args.description))}`
     }
+  } else if (req.toolName === "general_agent") {
+    content = `Start a helper agent that changes files and runs\ncommands without asking again, to:\n  ${chalk.cyan(String(req.args.description || "").slice(0, 300))}`
   } else if (req.toolName === "code_exec") {
     const preview =
       req.resource.length > 80 ? req.resource.slice(0, 77) + "..." : req.resource
