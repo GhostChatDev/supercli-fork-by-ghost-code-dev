@@ -3,10 +3,7 @@ import type { Agent, GenerateOptions, GenerateResult, Harness, ToolMeta } from "
 import { loadInstructions } from "./discover.ts"
 import { isEmptyToolResult, summarizeToolResult } from "src/cli/ai/tool-result"
 import {
-  setCurrentAgent,
-  getCurrentAgent,
-  setParentAgent,
-  getParentAgent,
+  runAsAgent,
   permissionManager,
 } from "./approval.ts"
 import { READ_TOOLS } from "../sandbox/policy.ts"
@@ -367,40 +364,35 @@ function wrapToolsWithAgent(
     wrapped[name] = {
       ...(tt as any),
       execute: async (input: any, execOptions: any) => {
-        const previous = getCurrentAgent()
-        const previousParent = getParentAgent()
-        setCurrentAgent(agent.info.name)
-        setParentAgent(parentAgentName)
-        try {
-          const args = typeof input === "object" && input !== null ? input : {}
-          callbacks?.onToolCall?.({ id: execOptions?.toolCallId, toolName: name, args: input })
-          const allowed = await permissionManager.check(
-            name,
-            args as Record<string, unknown>,
-          )
-          let result: unknown
-          if (!allowed) {
-            result = JSON.stringify({
-              success: false,
-              cancelled: true,
-              reason: `Permission denied by ${agent.info.name} ruleset`,
+        return runAsAgent(agent.info.name, parentAgentName, async () => {
+          try {
+            const args = typeof input === "object" && input !== null ? input : {}
+            callbacks?.onToolCall?.({ id: execOptions?.toolCallId, toolName: name, args: input })
+            const allowed = await permissionManager.check(
+              name,
+              args as Record<string, unknown>,
+            )
+            let result: unknown
+            if (!allowed) {
+              result = JSON.stringify({
+                success: false,
+                cancelled: true,
+                reason: `Permission denied by ${agent.info.name} ruleset`,
+              })
+            } else {
+              await emitHook({ type: "tool_start", agent: agent.info.name, toolName: name, args: input })
+              result = await originalExecute(input, { ...execOptions, abortSignal: callbacks?.signal ?? execOptions?.abortSignal })
+            }
+            callbacks?.onToolResult?.({ id: execOptions?.toolCallId, toolName: name, args: input, result })
+            return result
+          } catch (error) {
+            callbacks?.onToolResult?.({
+              id: execOptions?.toolCallId, toolName: name, args: input,
+              result: { success: false, cancelled: callbacks?.signal?.aborted || (error instanceof Error && error.name === "AbortError"), error: error instanceof Error ? error.message : String(error) },
             })
-          } else {
-            await emitHook({ type: "tool_start", agent: agent.info.name, toolName: name, args: input })
-            result = await originalExecute(input, { ...execOptions, abortSignal: callbacks?.signal ?? execOptions?.abortSignal })
+            throw error
           }
-          callbacks?.onToolResult?.({ id: execOptions?.toolCallId, toolName: name, args: input, result })
-          return result
-        } catch (error) {
-          callbacks?.onToolResult?.({
-            id: execOptions?.toolCallId, toolName: name, args: input,
-            result: { success: false, cancelled: callbacks?.signal?.aborted || (error instanceof Error && error.name === "AbortError"), error: error instanceof Error ? error.message : String(error) },
-          })
-          throw error
-        } finally {
-          setCurrentAgent(previous)
-          setParentAgent(previousParent)
-        }
+        })
       },
     }
   }
