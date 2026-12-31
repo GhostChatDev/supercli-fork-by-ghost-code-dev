@@ -4,7 +4,7 @@ import boxen from "boxen"
 import { theme } from "src/cli/utils/tui.ts"
 import type { RulesetArray } from "src/permission"
 import { agentService } from "src/agents/service.ts"
-import { isReadOnlyCommand, isSingleCommand } from "./shell-safety.ts"
+import { isReadOnlyCommand, isSingleCommand, roughCommands } from "./shell-safety.ts"
 
 // ---- Types ----
 //
@@ -59,12 +59,18 @@ function wildcardMatch(input: string, pattern: string): boolean {
 }
 
 // A shell command needs more care than a text match: "git *" must not cover "git log; rm a".
-// Deny and ask rules match as written. An allow rule covers a single command only, unless it is "*".
-function matchesResource(action: string, resource: string, pattern: string, effect: Effect): boolean {
+// Deny and ask rules match any command on the line: "true; rm -rf x" is still rm -rf.
+// An allow rule covers a single command only, unless it is "*".
+function matchesResource(action: string, resource: string, rule: RulesetArray[number]): boolean {
+  const { pattern } = rule
   if (pattern === READ_ONLY_COMMANDS) return isReadOnlyCommand(resource)
-  if (!wildcardMatch(resource, pattern)) return false
-  if (action !== "run_command" || effect !== "allow" || pattern === "*") return true
-  return isSingleCommand(resource)
+  if (action !== "run_command" || pattern === "*") return wildcardMatch(resource, pattern)
+  if (rule.action !== "allow") {
+    return [resource, ...roughCommands(resource)].some((command) => wildcardMatch(command, pattern))
+  }
+  // An "always" answer never covers a destructive command: the prompt does not offer it.
+  if (rule.reason === ALWAYS && DANGEROUS_PATTERNS.some((p) => p.test(resource))) return false
+  return wildcardMatch(resource, pattern) && isSingleCommand(resource)
 }
 
 // ---- Evaluate: find last matching rule (opencode pattern) ----
@@ -78,7 +84,7 @@ function findLastMatch(
   for (const rule of ruleset) {
     if (
       wildcardMatch(action, rule.permission) &&
-      matchesResource(action, resource, rule.pattern, rule.action)
+      matchesResource(action, resource, rule)
     ) {
       match = { effect: rule.action, reason: rule.reason }
     }
@@ -130,6 +136,9 @@ const DANGEROUS_PATTERNS: RegExp[] = [
 // Read-only tools are allow; write/exec are ask; orchestration tools
 // (task, delegate, switch_to_agent_mode) are allow because they gate
 // their own actions.
+
+// Marks a rule that came from an "always" answer.
+const ALWAYS = "always"
 
 // Stands in a rule's pattern for "any command that only reads" (shell-safety.ts).
 const READ_ONLY_COMMANDS = "<read-only commands>"
@@ -323,6 +332,7 @@ export class PermissionManager {
             permission: toolName,
             pattern: this.alwaysPattern(toolName, resource),
             action: "allow",
+            reason: ALWAYS,
           })
           this.onReplied(toolName, resource, "always")
           resolve(true)

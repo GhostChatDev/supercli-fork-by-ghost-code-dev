@@ -184,9 +184,31 @@ describe("commands that write, delete, run code or print keys are asked", () => 
     "npx --version -c rm",
     "apt-cache -o a=b policy",
     "./ls",
+    "brew info ./evil.rb",
+    "gem specification ./evil.gem",
+    "man -C ./evil.conf ls",
   ]) {
     test(command, async () => expect(await runsAlone(command)).toBe(false))
   }
+})
+
+describe("destructive commands", () => {
+  test("an 'always' answer never covers them", async () => {
+    answer = "always"
+    expect(await runsAlone("git commit -m one")).toBe(false)
+    expect(await runsAlone("git commit -m two")).toBe(true)
+    answer = "reject"
+    expect(await runsAlone("git push --force")).toBe(false)
+    expect(await runsAlone("git commit -m x && rm -rf build")).toBe(false)
+  })
+
+  test("the build agent's ask for rm -rf is not skipped by putting it second", async () => {
+    setCurrentAgent("build")
+    for (const command of ["rm -rf x", "true; rm -rf x", "ls && rm -rf x", "echo $(rm -rf x)", "(rm -rf x)"]) {
+      expect(await permissionManager.check("run_command", { command })).toBe(false)
+    }
+    expect(await permissionManager.check("run_command", { command: "npm test > log.txt && ls" })).toBe(true)
+  })
 })
 
 describe("'always allow' covers single commands only", () => {

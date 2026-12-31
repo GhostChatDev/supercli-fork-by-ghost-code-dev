@@ -64,6 +64,8 @@ const noGlob = (check: (args: string[]) => boolean): Check => (args) =>
 /** Every argument that starts with "-" must match; other arguments are free. */
 const flags = (allowed: RegExp): Check => noGlob((args) => args.every((a) => !a.startsWith("-") || allowed.test(a)))
 const noFlags = flags(/(?!)/)
+// A path could name a package file in the project, and reading one can run it.
+const namesOnly = noGlob((args) => args.every((a) => !/^-|[\/\\]|\.(rb|gem|gemspec)$/.test(a)))
 const exactly = (...allowed: string[]): Check => noGlob((args) => args.every(Boolean) && allowed.includes(args.join(" ")))
 const sub = (table: Record<string, Check>): Check => (args) => {
   const [first, ...rest] = args
@@ -163,8 +165,8 @@ const READ_ONLY: Record<string, Check> = {
   rustc: sub({ "--version": exactly("") }),
   tsc: noGlob((args) => args.join(" ") === "--version" || /^--noEmit( (-p|--project) [^- ]\S*)?( --pretty)?$/.test(args.join(" "))),
   stylelint: exactly("--version"),
-  gem: sub({ list: noFlags, contents: noFlags, specification: noFlags }),
-  brew: sub({ list: noFlags, search: noFlags, info: noFlags, deps: noFlags, outdated: noFlags }),
+  gem: sub({ list: noFlags, contents: namesOnly, specification: namesOnly }),
+  brew: sub({ list: noFlags, search: noFlags, info: namesOnly, deps: namesOnly, outdated: noFlags }),
   dpkg: sub({ "-l": noFlags, "--list": noFlags }),
 }
 
@@ -193,4 +195,9 @@ export function isReadOnlyCommand(line: string, platform: string = process.platf
 /** One command, no chain and no pipe: what a saved "always allow" pattern may cover. */
 export function isSingleCommand(line: string, platform: string = process.platform): boolean {
   return splitCommand(line, platform)?.length === 1
+}
+
+/** A rough split that only finds more commands to refuse, never to allow. */
+export function roughCommands(line: string): string[] {
+  return line.split(/\$\(|[;&|()`{}\n]+/).map((part) => part.trim()).filter(Boolean)
 }
